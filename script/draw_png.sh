@@ -28,7 +28,7 @@ echo "gpu=${n_gpu},cpu=${n_cpu},task=${task}"
 # falcon submit -T Pytorch -r /home/notebook/code/personal/appseq/src/run_aetn.py -g "${n_gpu}" -c "${n_cpu}" -n "${task}"
 # falcon submit -T Pytorch -r /home/notebook/code/personal/appseq/src/childgame.py -g "${n_gpu}" -c "${n_cpu}" -n "${task}"
 # -m 10240
-falcon submit   -g "${n_gpu}" -c "${n_cpu}" -n "${task}"  --trace -D -m 10240 -r /home/notebook/code/personal/appseq/draw.py 
+falcon submit   -g "${n_gpu}" -c "${n_cpu}" -n "${task}"  --trace -D -m 10240 -r /home/notebook/code/personal/appseq/script/draw.py
 
 
 

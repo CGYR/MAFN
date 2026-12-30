@@ -1,4 +1,4 @@
-# encoding: utf-8intention_rec/
+# encoding: utf-8
 
 import os
 import json
