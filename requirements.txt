@@ -1,0 +1,9 @@
+torch>=2.1
+numpy
+pandas
+PyYAML
+scipy
+scikit-learn
+tensorboard
+tqdm
+pytest

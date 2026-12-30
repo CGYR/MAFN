@@ -25,7 +25,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from self_attention.config import PretrainedConfig
 from self_attention.dataset import AdAppMaskDatasetABC
-from self_attention.modelf import ABCN
+from self_attention.modelf import ABCN, pretraining_loss
 
 from utils import EarlyStopping
 
@@ -59,7 +59,7 @@ def train(local_rank, args, model, train_dataset, eval_dataset=None, writer=None
 
     #设置dataloader
     args.n_gpu = torch.cuda.device_count()
-    args.train_batch_size = args.train.per_gpu_batch_size * args.n_gpu
+    args.train_batch_size = args.train.per_gpu_batch_size
 
     
     sampler = DistributedSampler(train_dataset)
@@ -81,26 +81,28 @@ def train(local_rank, args, model, train_dataset, eval_dataset=None, writer=None
 
     global_step = args.train.start_epoch
     tr_loss,logging_loss, avg_ppl, tr_nb = 0.0,0.0,0.0,0
-    step_eval_loss = np.Inf
-    epoch_eval_loss = np.Inf
-    best_loss = np.Inf
+    step_eval_loss = np.inf
+    epoch_eval_loss = np.inf
+    best_loss = np.inf
     
     #初始化  (torch.tensor(app_ids), torch.tensor(time_ids),  torch.tensor(duration_ids), torch.tensor(lengths), torch.tensor(labels))
     model.zero_grad()
     set_seed(args.train.seed)
 
     for idx in range(args.train.start_epoch, args.train.epoch):
+        sampler.set_epoch(idx)
         if local_rank == 0:    
             logger.info(('epoch={}'.format(idx)).center(20,'-'))
         for bid, batch in enumerate(train_dataloader):
-            keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, labels, bc_app_ids, bc_masks, bc_label_dist, ages = [x.to(args.device) for x in batch]
+            keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, labels, bc_app_ids, bc_masks, bc_label_dist, ages, bc_time_ids, bc_cate_ids, observed_app_mask = [x.to(args.device) for x in batch]
             model.train() 
-            pooled_out, bc_emb, fusion_emb, dae_loss, decoder_loss, decoder_fuse_loss, bottlneck_loss, mlm_loss, bc_loss, cl_loss, sem_loss = model(keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, bc_app_ids, bc_masks, bc_label_dist, ages)
+            outputs = model(keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, bc_app_ids, bc_masks, bc_label_dist, ages, bc_time_ids=bc_time_ids, bc_cate_ids=bc_cate_ids, observed_app_mask=observed_app_mask)
+            pooled_out, bc_emb, fusion_emb, dae_loss, decoder_loss, decoder_fuse_loss, vq_loss, mlm_loss, bc_loss, cl_loss, sem_loss = outputs
         
-            loss = dae_loss + decoder_loss + bottlneck_loss + mlm_loss + bc_loss + decoder_fuse_loss + cl_loss + sem_loss
+            loss = pretraining_loss(outputs)
 
             if args.n_gpu>1:
-                loss = loss.mean() #
+                loss = loss.mean()
             
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), args.train.max_grad_norm)
@@ -110,14 +112,13 @@ def train(local_rank, args, model, train_dataset, eval_dataset=None, writer=None
             optimizer.step()
             optimizer.zero_grad()
             
-            # print(dae_loss, decoder_loss, bottlneck_loss, mlm_loss)
             
             # train logger 
             if global_step % args.train.logging_step==0:
                 if local_rank == 0: # 多gpu，选择其中一个看效果就好
                     avg_ppl =round(np.exp((tr_loss - logging_loss) /(global_step +1- tr_nb)),4) # 分支度量
-                    print("step={:d}, dae_loss={:.4f},neck_loss={:.4f},decoder_loss={:.4f},f_decoder_loss={:.4f},mlm_loss={:.4f},bc_loss={:.4f}, cl_loss={:.4f}, sem_loss={:.4f}, loss={:.4f}, avg_ppl={:.4f}".format(
-                                    global_step, dae_loss.item(),bottlneck_loss.item(),decoder_loss.item(), decoder_fuse_loss.item(),mlm_loss.item(), bc_loss.item(), cl_loss.item(), sem_loss.item(), loss.item(), avg_ppl))
+                    print("step={:d}, dae_loss={:.4f},vq_loss={:.4f},decoder_loss={:.4f},f_decoder_loss={:.4f},mlm_loss={:.4f},bc_loss={:.4f}, cl_loss={:.4f}, sem_loss={:.4f}, loss={:.4f}, avg_ppl={:.4f}".format(
+                                    global_step, dae_loss.item(),vq_loss.item(),decoder_loss.item(), decoder_fuse_loss.item(),mlm_loss.item(), bc_loss.item(), cl_loss.item(), sem_loss.item(), loss.item(), avg_ppl))
                     logging_loss = tr_loss
                     tr_nb = global_step 
             global_step += 1    
@@ -129,18 +130,18 @@ def train(local_rank, args, model, train_dataset, eval_dataset=None, writer=None
             eval_result = evaluate(args, model, eval_dataset)
         if local_rank == 0:
             logger.info('epoch={}, train:{}\n, eval:{}'.format(idx,train_result,eval_result))
-            scheduler.step(eval_result['eval_loss'])
+        scheduler.step(eval_result['eval_loss'])
 
         if writer and local_rank == 0:
             writer.add_scalar('eval_loss',eval_result['eval_loss'],global_step=global_step)
             writer.add_scalar('eval_dae_loss',eval_result['dae_loss'],global_step=global_step)
-            writer.add_scalar('eval_neck_loss',eval_result['neck_loss'],global_step=global_step)
+            writer.add_scalar('eval_vq_loss',eval_result['vq_loss'],global_step=global_step)
             writer.add_scalar('eval_decoder_loss',eval_result['decoder_loss'],global_step=global_step)
             writer.add_scalar('eval_mlm_loss',eval_result['mlm_loss'],global_step=global_step)
 
             writer.add_scalar('train_loss',train_result['eval_loss'],global_step=global_step)
             writer.add_scalar('train_dae_loss',train_result['dae_loss'],global_step=global_step)
-            writer.add_scalar('train_neck_loss',train_result['neck_loss'],global_step=global_step)
+            writer.add_scalar('train_vq_loss',train_result['vq_loss'],global_step=global_step)
             writer.add_scalar('train_decoder_loss',train_result['decoder_loss'],global_step=global_step)
             writer.add_scalar('train_mlm_loss',train_result['mlm_loss'], global_step=global_step)
             writer.add_histogram('emb',pooled_out.data.cpu(),global_step=global_step)
@@ -189,20 +190,21 @@ def evaluate(args, model, eval_dataset):
     eval_dataloader = DataLoader(eval_dataset, sampler=eval_sampler, batch_size=args.eval_batch_size, num_workers=0)
 
     eval_loss = 0.0
-    tdae_loss = tbottlneck_loss = tdecoder_loss = tdecoder_fuse_loss = tmlm_loss = tbc_loss = tcl_loss = tsem_loss = 0.0
+    tdae_loss = tvq_loss = tdecoder_loss = tdecoder_fuse_loss = tmlm_loss = tbc_loss = tcl_loss = tsem_loss = 0.0
     eval_steps = 0 
 
     model.eval()
     for batch in eval_dataloader:
-        keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, labels, bc_app_ids, bc_masks, bc_label_dist, ages = [x.to(args.device) for x in batch]
-        pooled_out, bc_emb, fuse_emb, dae_loss, decoder_loss, decoder_fuse_loss , bottlneck_loss, mlm_loss, bc_loss, cl_loss, sem_loss = model(keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, bc_app_ids, bc_masks, bc_label_dist, ages)
-        loss = dae_loss + decoder_loss + decoder_fuse_loss + bottlneck_loss + mlm_loss + bc_loss + cl_loss + 0.1 * sem_loss
+        keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, labels, bc_app_ids, bc_masks, bc_label_dist, ages, bc_time_ids, bc_cate_ids, observed_app_mask = [x.to(args.device) for x in batch]
+        outputs = model(keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, bc_app_ids, bc_masks, bc_label_dist, ages, bc_time_ids=bc_time_ids, bc_cate_ids=bc_cate_ids, observed_app_mask=observed_app_mask)
+        pooled_out, bc_emb, fuse_emb, dae_loss, decoder_loss, decoder_fuse_loss , vq_loss, mlm_loss, bc_loss, cl_loss, sem_loss = outputs
+        loss = pretraining_loss(outputs)
 
         if args.n_gpu>1:  
             loss = loss.mean()
         eval_loss += loss.item()
         tdae_loss += dae_loss.item()
-        tbottlneck_loss += bottlneck_loss.item()
+        tvq_loss += vq_loss.item()
         tdecoder_loss += decoder_loss.item()
         tmlm_loss += mlm_loss.item()
         tbc_loss += bc_loss.item()
@@ -214,7 +216,7 @@ def evaluate(args, model, eval_dataset):
 
     eval_loss = eval_loss/eval_steps
     tdae_loss = tdae_loss/eval_steps
-    tbottlneck_loss = tbottlneck_loss/eval_steps
+    tvq_loss = tvq_loss/eval_steps
     tdecoder_loss = tdecoder_loss/eval_steps
     tmlm_loss = tmlm_loss/eval_steps
     tbc_loss = tbc_loss/eval_steps
@@ -222,7 +224,7 @@ def evaluate(args, model, eval_dataset):
     tcl_loss /= eval_steps
     tsem_loss /= eval_steps
     perplexity = np.exp(eval_loss)
-    result = {'eval_loss': eval_loss, 'dae_loss':tdae_loss,'neck_loss':tbottlneck_loss,
+    result = {'eval_loss': eval_loss, 'dae_loss':tdae_loss,'vq_loss':tvq_loss,
              'decoder_loss':tdecoder_loss, 'decoder_fuse_loss':tdecoder_fuse_loss,'mlm_loss':tmlm_loss, 'bc_loss':tbc_loss, 'cl_loss':tcl_loss, 'sem_loss':tsem_loss, 'ppl': perplexity}
 
     return result
@@ -252,8 +254,8 @@ def main_worker(local_rank, nprocs):
     # vocab_dic = json.load(open("/home/notebook/data/personal//mete/aetn_app_iaa_vocab.json",'r')) # : app-id table
     vocab_dic = json.load(open("/home/notebook/data/group/app-series/pretrain_game/preprocess/app_vocab.json",'r')) # : app-id table
 
-    with open('/home/notebook/code/personal/appseq/run_abcn.yaml','r') as fp:
-        cfg = yaml.load(fp)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "script", "run_abcn.yaml"), "r") as fp:
+        cfg = yaml.safe_load(fp)
 
     cfg['embedding']['app_vocab_size'] = cfg['autoencoder']['app_vocab_size'] = len(vocab_dic)
     # cfg['embedding']['start_time_vocab_size'] = len(cfg['embedding']['start_time_discrete_list']) + 2

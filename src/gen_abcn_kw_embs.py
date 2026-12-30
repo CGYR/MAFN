@@ -23,7 +23,7 @@ from torch.utils.tensorboard import SummaryWriter
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from self_attention.config import PretrainedConfig
-from self_attention.dataset import HeterAppDataset,HeterAppMaskDataset,AdAppMaskDatasetABC
+from self_attention.dataset import AdAppMaskDatasetABC
 from self_attention.modelf import ABCN
 
 from utils import EarlyStopping
@@ -46,6 +46,7 @@ def set_seed(seed, n_gpu=0):
         torch.cuda.manual_seed_all(seed)
 
 
+@torch.no_grad()
 def predict(model, eval_dataset,batch_size=128): 
     # args.eval_batch_size = args.eval.per_gpu_batch_size * max(1, args.n_gpu)
     eval_sampler = SequentialSampler(eval_dataset)
@@ -58,8 +59,8 @@ def predict(model, eval_dataset,batch_size=128):
 
     model.eval()
     for idx, batch in enumerate(eval_dataloader):
-        keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, labels, bc_app_ids, bc_masks, bc_label_dist, ages = [x.to(model.encoder.device) for x in batch]
-        pooled_out, bc_emb, fuse_emb, dae_loss, decoder_loss, decoder_fuse_loss , bottlneck_loss, mlm_loss, bc_loss, cl_loss, sem_loss = model(keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, bc_app_ids, bc_masks, bc_label_dist, ages, predict=True)
+        keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, labels, bc_app_ids, bc_masks, bc_label_dist, ages, bc_time_ids, bc_cate_ids, observed_app_mask = [x.to(model.encoder.device) for x in batch]
+        pooled_out, bc_emb, fuse_emb, dae_loss, decoder_loss, decoder_fuse_loss , vq_loss, mlm_loss, bc_loss, cl_loss, sem_loss = model(keep_app_ids, app_ids, type_ids, time_ids, cate_ids, mask_ids, mask_label_ids, bc_app_ids, bc_masks, bc_label_dist, ages, predict=True, bc_time_ids=bc_time_ids, bc_cate_ids=bc_cate_ids, observed_app_mask=observed_app_mask)
         # eval_steps +=1 
         user_embeddings_ae.append(pooled_out.detach().cpu().numpy())
         user_embeddings_bc.append(bc_emb.detach().cpu().numpy())
@@ -80,7 +81,7 @@ def predict(model, eval_dataset,batch_size=128):
 
 def get_app_embs(base_path, vocab_dic, with_cate=False):
     device = 'cuda:0' if torch.cuda.is_available() else 'cpu'  #torch.cuda.device_count(
-    model = torch.load(os.path.join(base_path,'model/abcn_mp/adT1_20221216_11.4388/checkpoint_last/model.pt'), map_location = torch.device(device))
+    model = ABCN.from_pretrained(os.path.join(base_path,'model/abcn_mp/adT1_20221216_11.4388/checkpoint_last/model.pt'), map_location = torch.device(device))
         
     app_embeddings = model.app_embedding(torch.Tensor(range(len(vocab_dic))).long().to(device)).detach().cpu().numpy()
     app_name = [k for k in vocab_dic]
@@ -117,8 +118,8 @@ if __name__ == '__main__':
 
     vocab_dic = json.load(open("/home/notebook/data/personal//mete/app_iaa_vocab_with_cate.json",'r')) # yr: app-id table
 
-    with open('/home/notebook/code/personal/appseq/gen_abcn.yaml','r') as fp:
-        cfg = yaml.load(fp)
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "script", "gen_abcn.yaml"), "r") as fp:
+        cfg = yaml.safe_load(fp)
     
     # NOTE get_app_embs only for output app embs
     # if cfg['eval']['idx'] == 0:
@@ -165,13 +166,13 @@ if __name__ == '__main__':
         df_eval.reset_index(drop=True, inplace=True)
         print(df_eval.shape)
         # train_dataset = HeterAppMaskDataset(df_train, vocab_dic, common_config)
-        eval_dataset = AdAppMaskDatasetABC(df_eval, vocab_dic, common_config)
+        eval_dataset = AdAppMaskDatasetABC(df_eval, vocab_dic, common_config, is_training=False)
         
         print("load model...")
         # model/aetn/downstream_20201124_4.461/checkpoint_last/model.pt  #--no-appmask-model
-        # model = torch.load(os.path.join(base_path,'model/aetn/downstream_20201211_8.0264/checkpoint_last/model.pt'), map_location = torch.device(device)) #20201120(64dim)
-        model = torch.load(os.path.join(base_path,'model/abcn_mp/pretrain_880w_20230217_17.3293/checkpoint_last/model.pt'), map_location = torch.device(device))
-        model.is_finetune=False
+        # model = ABCN.from_pretrained(os.path.join(base_path,'model/aetn/downstream_20201211_8.0264/checkpoint_last/model.pt'), map_location = torch.device(device)) #20201120(64dim)
+        model = ABCN.from_pretrained(os.path.join(base_path,'model/abcn_mp/pretrain_880w_20230217_17.3293/checkpoint_last/model.pt'), map_location = torch.device(device))
+        model.set_finetune(False)
 
         df_eval_emb_ae, df_eval_emb_bc, df_eval_emb_sum = predict(model, eval_dataset)
         # assert df_eval_embedding.shape[0] == df_eval.shape[0]

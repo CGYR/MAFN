@@ -24,7 +24,7 @@ encoder:
   hidden_size: 64 # 256
   num_hidden_layers: 2
   intermediate_size: 256 #512
-  num_attention_heads: 4 #8
+  num_attention_heads: 2 #8
   hidden_dropout_prob: 0.1
   attention_probs_dropout_prob: 0.1
   max_position_embeddings: null
@@ -46,7 +46,7 @@ autoencoder:
 trans_encoder: 
   hidden_size:  *hidden_size  #引用之前必须先定义
   num_hidden_layers: 2 #4
-  num_attention_heads: 4
+  num_attention_heads: 2
   intermediate_size: 256 #512
   hidden_dropout_prob: 0.1
   attention_probs_dropout_prob: 0.1
@@ -55,7 +55,7 @@ trans_encoder:
   layer_norm_eps: 1.0e-8
   initializer_range: 0.02 #高斯方差
 
-  max_seq_len: 256 #序列长度
+  max_seq_len: 512 #序列长度
   max_hierarchy_day: 15 # 序列最大分割天数
   mlm_prob: 0.15  #0.15 #掩码概率
 
@@ -64,14 +64,14 @@ trans_encoder:
   wday_emb: False
   dur_emb: False
 
-max_seq_len: 256
+max_seq_len: 512
 mlm_prob: 0.15 #掩码概率
 MODEL: TRAIN  #TRAIN
 
 train:
-  learning_rate: 2.0e-4
+  learning_rate: 0.01
   n_gpu: 4
-  per_gpu_batch_size: 32
+  per_gpu_batch_size: 64
   gradient_accum_steps: 1
   max_grad_norm: 1.0
   epoch: 30
@@ -97,6 +97,7 @@ finetune:
 
 
 contrastive:
+  temperature: 0.1
   neg_num: 31
   sample_len: 5
 

@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import numpy as np
 import glob
-from datetime import datetime
+from datetime import datetime, timedelta
 from tqdm import tqdm
 from multiprocessing import Pool
 import time
@@ -25,7 +25,7 @@ def check_timestr(string):
 
 def filter_time_process(input):
     # for parallel
-    imei_list, pack_list, time_list = input
+    imei_list, pack_list, time_list, start_date, end_date = input
     # print(len(pack_list))
     for i in range(len(pack_list)):
         pack_seq = pack_list[i]
@@ -43,7 +43,7 @@ def filter_time_process(input):
             date_now = t_list[j].replace("-","")[:8]
             if not check_timestr(date_now):
                 continue
-            if int(date_now) <= 20220715:
+            if start_date <= int(date_now) <= end_date:
                 p_out_list.append(p_list[j])
                 t_out_list.append(t_list[j])
         pack_list[i] = "<i>".join(p_out_list)
@@ -51,8 +51,10 @@ def filter_time_process(input):
     return [imei_list, pack_list, time_list]
 
 
-def filter_time(file, tgt_file):
-    # only remain interaction in [20220630, 20220715]
+def filter_time(file, tgt_file, end_date):
+    end = datetime.strptime(str(end_date).replace("-", ""), "%Y%m%d")
+    start_date = int((end - timedelta(days=13)).strftime("%Y%m%d"))
+    end_date = int(end.strftime("%Y%m%d"))
     out_imei_list = []
     out_pack_list = []
     out_time_list = []
@@ -82,7 +84,7 @@ def filter_time(file, tgt_file):
             # imei_part = imei_list[i * sub_len : (i+1) * sub_len]
             # pack_part = pack_list[i * sub_len : (i+1) * sub_len]
             # time_part = time_list[i * sub_len : (i+1) * sub_len]
-            input_list.append((imei_part, pack_part, time_part))
+            input_list.append((imei_part, pack_part, time_part, start_date, end_date))
     
         # multi process
         pool = Pool(mp_num)
@@ -126,12 +128,6 @@ def filter_user_process(input):
                 continue
             use_pack_list.append(str(app2id[pack]))
             use_time_list.append(time_list[j])
-        if len(use_pack_list) < 5: # padding cold user
-            use_pack_list = [str(app2id['unk']) for i in range(5)]
-            use_time_list = ['20220831 00:00:00' for i in range(5)]
-        if len(use_pack_list) > 256:
-            use_pack_list = use_pack_list[-256:]
-            use_time_list = use_time_list[-256:]
         out.append("\t".join([imei, ','.join(use_pack_list), ','.join(use_time_list)]) + '\n')
     return out
 
@@ -179,10 +175,11 @@ def merge_sp_ae_bc(ae_file, bc_files, tgt_path, sp_num):
     df_ae = pd.read_csv(ae_file, sep='\t', dtype=str)
     df_bc = pd.DataFrame()
     for file in bc_files:
-        df_tmp = pd.read_csv(file, sep='\t', usecols=["imei","open_seq"], dtype=str)
+        df_tmp = pd.read_csv(file, sep='\t', dtype=str)
         df_bc = pd.concat([df_bc, df_tmp])
     print("len ae = {}, len bc = {}".format(len(df_ae), len(df_bc)))
     print("same imei: {}".format(len(set(df_ae["imei"]) & set(df_bc["imei"]))))
+    df_bc = df_bc[[column for column in ("imei", "open_seq", "open_time", "open_cate") if column in df_bc]]
     df = pd.merge(df_ae, df_bc, on="imei")
     df.dropna(inplace=True)
     print(df.columns)
@@ -199,11 +196,11 @@ def merge_sp_ae_bc(ae_file, bc_files, tgt_path, sp_num):
         train_data = data[:sp_size]
         test_data = data[sp_size:]
         with open(tgt_path + "/abcn_train_{}.csv".format(i), 'w') as f:
-            f.write("\t".join(["imei", "pack_keep_name", "install_seq", "install_time", "install_cate", "uninstall_seq", "uninstall_time", "uninstall_cate", "open_seq"]) + "\n") # header
+            f.write("\t".join(list(df.columns)) + "\n") # header
             for l in train_data:
                 f.write("\t".join(l) + '\n')
         with open(tgt_path + "/abcn_test_{}.csv".format(i), 'w') as f:
-            f.write("\t".join(["imei", "pack_keep_name", "install_seq", "install_time", "install_cate", "uninstall_seq", "uninstall_time", "uninstall_cate", "open_seq"]) + "\n") # header
+            f.write("\t".join(list(df.columns)) + "\n") # header
             for l in test_data:
                 f.write("\t".join(l) + '\n')
 

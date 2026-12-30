@@ -6,7 +6,7 @@ import pandas as pd
 import numpy as np
 import pickle
 import glob
-from datetime import datetime
+from datetime import datetime, timedelta
 from tqdm import tqdm
 from multiprocessing import Pool
 import time
@@ -39,7 +39,7 @@ def check_timestr(string):
 
 def filter_time_process(input):
     # for parallel
-    imei_list, pack_list, time_list = input
+    imei_list, pack_list, time_list, start_date, end_date = input
     # print(len(pack_list))
     for i in range(len(pack_list)):
         pack_seq = pack_list[i]
@@ -57,7 +57,7 @@ def filter_time_process(input):
             date_now = t_list[j].replace("-","")[:8]
             if not check_timestr(date_now):
                 continue
-            if int(date_now) >= 20230222:
+            if start_date <= int(date_now) <= end_date:
                 p_out_list.append(p_list[j])
                 t_out_list.append(t_list[j])
         pack_list[i] = "<1>".join(p_out_list)
@@ -65,8 +65,10 @@ def filter_time_process(input):
     return [imei_list, pack_list, time_list]
 
 
-def filter_time(file, tgt_file):
-    # only remain interaction in [20230222, 20230228]
+def filter_time(file, tgt_file, end_date):
+    end = datetime.strptime(str(end_date).replace("-", ""), "%Y%m%d")
+    start_date = int((end - timedelta(days=13)).strftime("%Y%m%d"))
+    end_date = int(end.strftime("%Y%m%d"))
     out_imei_list = []
     out_pack_list = []
     out_time_list = []
@@ -96,7 +98,7 @@ def filter_time(file, tgt_file):
             # imei_part = imei_list[i * sub_len : (i+1) * sub_len]
             # pack_part = pack_list[i * sub_len : (i+1) * sub_len]
             # time_part = time_list[i * sub_len : (i+1) * sub_len]
-            input_list.append((imei_part, pack_part, time_part))
+            input_list.append((imei_part, pack_part, time_part, start_date, end_date))
     
         # multi process
         pool = Pool(mp_num)
@@ -142,9 +144,6 @@ def filter_user_process(input):
             use_time_list.append(time_list[j])
         if len(use_pack_list) < 5: # filter cold user
             continue
-        if len(use_pack_list) > 1024:
-            use_pack_list = use_pack_list[-1024:]
-            use_time_list = use_time_list[-1024:]
         out.append("\t".join([imei, ','.join(use_pack_list), ','.join(use_time_list)]) + '\n')
     return out
 
@@ -315,11 +314,11 @@ def merge_sp_ae_bc(ae_file, bc_files, tgt_path, sp_num):
     df_ae = pd.read_csv(ae_file, sep='\t', dtype=str)
     df_bc = pd.DataFrame()
     for file in bc_files:
-        df_tmp = pd.read_csv(file, sep='\t', usecols=["imei","pack_name"], dtype=str)
+        df_tmp = pd.read_csv(file, sep='\t', dtype=str)
         df_bc = pd.concat([df_bc, df_tmp])
     print("len ae = {}, len bc = {}".format(len(df_ae), len(df_bc)))
     print("same imei: {}".format(len(set(df_ae["imei"]) & set(df_bc["imei"]))))
-    df_bc.rename(columns={"pack_name":"open_seq"}, inplace=True)
+    df_bc.rename(columns={"pack_name":"open_seq", "client_time":"open_time", "pack_cate":"open_cate"}, inplace=True)
     df = pd.merge(df_ae, df_bc, on="imei", how="outer")
     df.fillna('unk', inplace=True)
     print(df.columns)
@@ -342,10 +341,10 @@ def merge_sp_ae_bc(ae_file, bc_files, tgt_path, sp_num):
 def merge_ae_bc(ae_file, bc_file, tgt_file):
     # merge aetn & bc pretrain files, and split to n part for multi-gpu
     df_ae = pd.read_csv(ae_file, sep='\t', dtype=str)
-    df_bc = pd.read_csv(bc_file, sep='\t', usecols=["imei","pack_name"], dtype=str)
+    df_bc = pd.read_csv(bc_file, sep='\t', dtype=str)
     print("len ae = {}, len bc = {}".format(len(df_ae), len(df_bc)))
     print("same imei: {}".format(len(set(df_ae["imei"]) & set(df_bc["imei"]))))
-    df_bc.rename(columns={"pack_name":"open_seq"}, inplace=True)
+    df_bc.rename(columns={"pack_name":"open_seq", "client_time":"open_time", "pack_cate":"open_cate"}, inplace=True)
     df = pd.merge(df_ae, df_bc, on="imei", how="outer")
     df.fillna('unk', inplace=True)
     print(df.columns)
